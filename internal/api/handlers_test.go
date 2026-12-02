@@ -33,6 +33,11 @@ type fakeStore struct {
 
 	places    []geo.PlaceRow
 	placesErr error
+	placeArgs struct {
+		levels []geo.ZoneLevel
+		near   *geo.Near
+		limit  int
+	}
 
 	healthErr error
 }
@@ -61,7 +66,10 @@ func (f *fakeStore) FindArea(context.Context, string, int64, bool) (*geo.AreaRow
 	return f.areaRow, f.areaErr
 }
 
-func (f *fakeStore) Places(context.Context, string, []geo.ZoneLevel, *geo.Near, int) ([]geo.PlaceRow, error) {
+func (f *fakeStore) Places(_ context.Context, _ string, levels []geo.ZoneLevel, near *geo.Near, limit int) ([]geo.PlaceRow, error) {
+	f.placeArgs.levels = levels
+	f.placeArgs.near = near
+	f.placeArgs.limit = limit
 	return f.places, f.placesErr
 }
 
@@ -489,6 +497,53 @@ func TestPlacesEndpointValidation(t *testing.T) {
 		"/v1/places?q=%D0%B3%D0%BE%D0%BC%D0%B5%D0%BB%D1%8C&limit=0",
 	}
 	for _, target := range cases {
+		recorder := doRequest(t, router, http.MethodGet, target, nil)
+		if recorder.Code != http.StatusBadRequest {
+			t.Fatalf("%s: статус = %d, ожидался 400", target, recorder.Code)
+		}
+	}
+}
+
+func TestPlacesEndpointPassesParameters(t *testing.T) {
+	store := &fakeStore{}
+	router := newTestRouter(t, store, t.TempDir())
+
+	recorder := doRequest(t, router, http.MethodGet,
+		"/v1/places?q=%D0%B3%D0%BE%D0%BC%D0%B5%D0%BB%D1%8C&levels=CITY,OBLAST&near=52.4,31.0&limit=3", nil)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("статус = %d, тело: %s", recorder.Code, recorder.Body.String())
+	}
+
+	if store.placeArgs.limit != 3 {
+		t.Fatalf("limit = %d, ожидался 3", store.placeArgs.limit)
+	}
+	if store.placeArgs.near == nil || store.placeArgs.near.Lat != 52.4 || store.placeArgs.near.Lon != 31.0 {
+		t.Fatalf("near = %+v, ожидался 52.4,31.0", store.placeArgs.near)
+	}
+	if len(store.placeArgs.levels) != 2 ||
+		store.placeArgs.levels[0] != geo.LevelCity || store.placeArgs.levels[1] != geo.LevelOblast {
+		t.Fatalf("levels = %v, ожидались CITY,OBLAST", store.placeArgs.levels)
+	}
+
+	// Пустой результат — пустые массивы, а не null.
+	var response struct {
+		Items []json.RawMessage `json:"items"`
+	}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &response); err != nil {
+		t.Fatalf("разбор ответа: %v", err)
+	}
+	if response.Items == nil {
+		t.Fatalf("items = null, ожидался пустой массив")
+	}
+}
+
+func TestPlacesEndpointRejectsNonFiniteNear(t *testing.T) {
+	router := newTestRouter(t, &fakeStore{}, t.TempDir())
+
+	for _, target := range []string{
+		"/v1/places?q=%D0%B3%D0%BE%D0%BC%D0%B5%D0%BB%D1%8C&near=NaN,31.0",
+		"/v1/places?q=%D0%B3%D0%BE%D0%BC%D0%B5%D0%BB%D1%8C&near=52.4,Inf",
+	} {
 		recorder := doRequest(t, router, http.MethodGet, target, nil)
 		if recorder.Code != http.StatusBadRequest {
 			t.Fatalf("%s: статус = %d, ожидался 400", target, recorder.Code)

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -326,13 +327,17 @@ func parseNear(query url.Values) (*geo.Near, error) {
 	if err != nil {
 		return nil, err
 	}
+	if math.IsNaN(lat) || math.IsInf(lat, 0) || math.IsNaN(lon) || math.IsInf(lon, 0) {
+		return nil, fmt.Errorf("near: координаты должны быть числами")
+	}
 	if lat < -90 || lat > 90 || lon < -180 || lon > 180 {
 		return nil, fmt.Errorf("near: координаты вне диапазона")
 	}
 	return &geo.Near{Lat: lat, Lon: lon}, nil
 }
 
-// parsePlaceLimit разбирает limit; пусто или вне диапазона — значение по умолчанию.
+// parsePlaceLimit разбирает limit; пусто — значение по умолчанию в сервисе,
+// ноль и отрицательные — ошибка, больше максимума сервис срежет сам.
 func parsePlaceLimit(raw string) (int, error) {
 	if raw == "" {
 		return 0, nil

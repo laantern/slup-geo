@@ -48,14 +48,15 @@ func TestPlacesDefaultLevelsAreAdminOnly(t *testing.T) {
 	for _, level := range store.placesLevels {
 		got[level] = struct{}{}
 	}
-	for _, level := range adminPlaceLevels {
+	want := []ZoneLevel{
+		LevelCountry, LevelOblast, LevelRaion, LevelCity, LevelSettlement, LevelCityDistrict,
+	}
+	if len(got) != len(want) {
+		t.Fatalf("уровней по умолчанию %d, ожидалось %d: %v", len(got), len(want), got)
+	}
+	for _, level := range want {
 		if _, ok := got[level]; !ok {
 			t.Fatalf("в уровнях по умолчанию нет %q", level)
-		}
-	}
-	for _, level := range []ZoneLevel{LevelLanduse, LevelHouse, LevelArea} {
-		if _, ok := got[level]; ok {
-			t.Fatalf("уровень %q не должен попадать в поиск места", level)
 		}
 	}
 }

@@ -159,8 +159,3 @@ func placeMatchKind(rank int) PlaceMatchKind {
 	}
 	return PlaceMatchPrefix
 }
-
-// AdminPlaceLevels возвращает уровни, которые ищет `/v1/places` (для HTTP-слоя и документации).
-func AdminPlaceLevels() []ZoneLevel {
-	return append([]ZoneLevel(nil), adminPlaceLevels...)
-}

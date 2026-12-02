@@ -421,52 +421,89 @@ WHERE a.osm_type = @type AND a.osm_id = @osmID
 LIMIT 1`
 
 const findPlacesSQL = `
-WITH q AS (SELECT @nameNorm::text AS s),
-matches AS (
+WITH matches AS (
   SELECT n.entity_id,
-         MAX(CASE WHEN n.name_norm = q.s THEN 2 ELSE 1 END) AS match_rank
-  FROM geo.names n, q
+         MAX(CASE WHEN n.name_norm = @prefix::text THEN 2 ELSE 1 END) AS match_rank
+  FROM geo.names n
   WHERE n.entity_kind = 'AREA'
-    AND (n.name_norm = q.s OR n.name_norm LIKE q.s || '%')
+    -- Префиксный диапазон по text_pattern_ops: параметры, а не LIKE с выражением,
+    -- чтобы план не зависел от режима кеша (generic/custom) и всегда шёл по btree.
+    AND n.name_norm ~>=~ @prefix::text
+    AND n.name_norm ~<~ @prefixUpper::text
   GROUP BY n.entity_id
-)
-SELECT z.osm_type || z.osm_id AS id,
-       z.label,
-       z.level,
-       z.kind,
-       round(z.area_m2) AS area_m2,
-       m.match_rank,
-       ST_Y(ST_PointOnSurface(z.geom)) AS lat,
-       ST_X(ST_PointOnSurface(z.geom)) AS lon,
-       COALESCE((
-         SELECT json_agg(json_build_object('id', p.osm_type || p.osm_id, 'name', p.label, 'level', p.level)
-                         ORDER BY p.area_m2 DESC)
-         FROM geo.zones p
-         WHERE p.level = ANY(@adminLevels::text[])
-           AND p.level <> z.level
-           AND ST_Covers(p.geom, ST_PointOnSurface(z.geom))
-       ), '[]'::json) AS parents
-FROM matches m
-JOIN geo.zones z ON (z.osm_type || z.osm_id) = m.entity_id
-WHERE z.level = ANY(@levels::text[])
--- Точное совпадение раньше префиксного, затем масштаб места: страна → область → район/город →
--- район города → село. При равенстве — ближе к near, потом крупнее, потом алфавит и id.
-ORDER BY m.match_rank DESC,
+),
+ranked AS (
+  SELECT z.osm_type,
+         z.osm_id,
+         z.label,
+         z.level,
+         z.kind,
+         z.area_m2,
+         z.geom,
+         m.match_rank,
          CASE z.level
            WHEN 'COUNTRY' THEN 6 WHEN 'OBLAST' THEN 5
            WHEN 'RAION' THEN 4 WHEN 'CITY' THEN 4
            WHEN 'CITY_DISTRICT' THEN 3
            WHEN 'SETTLEMENT' THEN 2
            ELSE 1
-         END DESC,
+         END AS level_rank
+  FROM matches m
+  JOIN geo.zones z ON (z.osm_type || z.osm_id) = m.entity_id
+  WHERE z.level = ANY(@levels::text[])
+  -- Точное совпадение раньше префиксного, затем масштаб места, затем ближе к near, потом крупнее.
+  ORDER BY m.match_rank DESC,
+           level_rank DESC,
+           CASE WHEN @lat::double precision IS NULL THEN 0
+                ELSE ST_Distance(ST_PointOnSurface(z.geom)::geography,
+                                 ST_SetSRID(ST_MakePoint(@lon::double precision, @lat::double precision), 4326)::geography)
+           END,
+           z.area_m2 DESC,
+           z.label,
+           z.osm_type || z.osm_id
+  LIMIT @limit
+)
+SELECT r.osm_type || r.osm_id AS id,
+       r.label,
+       r.level,
+       r.kind,
+       round(r.area_m2) AS area_m2,
+       r.match_rank,
+       ST_Y(ST_PointOnSurface(r.geom)) AS lat,
+       ST_X(ST_PointOnSurface(r.geom)) AS lon,
+       COALESCE((
+         SELECT json_agg(json_build_object('id', p.osm_type || p.osm_id, 'name', p.label, 'level', p.level)
+                         ORDER BY CASE p.level
+                                    WHEN 'COUNTRY' THEN 4 WHEN 'OBLAST' THEN 3
+                                    WHEN 'RAION' THEN 2 WHEN 'CITY' THEN 1
+                                    ELSE 0
+                                  END DESC,
+                                  p.area_m2 DESC, p.label)
+         FROM geo.zones p
+         WHERE (p.osm_type, p.osm_id) <> (r.osm_type, r.osm_id)
+           AND ST_Covers(p.geom, ST_PointOnSurface(r.geom))
+           -- Предки — только более крупные уровни для этого уровня: подразделы места
+           -- в parents не попадают.
+           AND p.level = ANY(
+                 CASE r.level
+                   WHEN 'OBLAST' THEN ARRAY['COUNTRY']
+                   WHEN 'RAION' THEN ARRAY['OBLAST', 'COUNTRY']
+                   WHEN 'CITY' THEN ARRAY['RAION', 'OBLAST', 'COUNTRY']
+                   WHEN 'CITY_DISTRICT' THEN ARRAY['CITY', 'RAION', 'OBLAST', 'COUNTRY']
+                   WHEN 'SETTLEMENT' THEN ARRAY['CITY', 'RAION', 'OBLAST', 'COUNTRY']
+                   ELSE ARRAY[]::text[]
+                 END::text[])
+       ), '[]'::json) AS parents
+FROM ranked r
+ORDER BY r.match_rank DESC,
+         r.level_rank DESC,
          CASE WHEN @lat::double precision IS NULL THEN 0
-              ELSE ST_Distance(ST_PointOnSurface(z.geom)::geography,
+              ELSE ST_Distance(ST_PointOnSurface(r.geom)::geography,
                                ST_SetSRID(ST_MakePoint(@lon::double precision, @lat::double precision), 4326)::geography)
          END,
-         z.area_m2 DESC,
-         z.label,
-         z.osm_type || z.osm_id
-LIMIT @limit`
+         r.area_m2 DESC,
+         r.label,
+         r.osm_type || r.osm_id`
 
 // Places ищет административные зоны по точному имени или префиксу (geo.names + geo.zones).
 func (s *PGStore) Places(
@@ -477,9 +514,9 @@ func (s *PGStore) Places(
 	limit int,
 ) ([]PlaceRow, error) {
 	args := pgx.NamedArgs{
-		"nameNorm":    nameNorm,
+		"prefix":      nameNorm,
+		"prefixUpper": prefixUpperBound(nameNorm),
 		"levels":      levelStrings(levels),
-		"adminLevels": levelStrings(adminPlaceLevels),
 		"limit":       limit,
 		"lat":         (*float64)(nil),
 		"lon":         (*float64)(nil),
@@ -536,6 +573,13 @@ type placeParentJSON struct {
 	ID    string `json:"id"`
 	Name  string `json:"name"`
 	Level string `json:"level"`
+}
+
+// prefixUpperBound — верхняя граница префиксного диапазона для text_pattern_ops.
+// U+10FFFF больше любого символа UTF-8 при побайтовом сравнении, поэтому все имена
+// с этим префиксом попадают в [prefix, prefixUpper).
+func prefixUpperBound(prefix string) string {
+	return prefix + string(rune(0x10FFFF))
 }
 
 // levelStrings переводит уровни в строки для ANY(@levels::text[]).
