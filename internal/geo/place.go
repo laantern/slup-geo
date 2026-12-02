@@ -18,7 +18,7 @@ var adminPlaceLevels = []ZoneLevel{
 	LevelCountry, LevelOblast, LevelRaion, LevelCity, LevelSettlement, LevelCityDistrict,
 }
 
-// placesResultLimit — сколько мест отдаём: больше вызывающему не нужно, он берёт лидера.
+// placesResultLimit — сколько мест отдаём: вызывающему нужен лучший кандидат и запас на выбор.
 const placesResultLimit = 10
 
 // PlaceMatchKind — как совпало имя: точно или по префиксу.
