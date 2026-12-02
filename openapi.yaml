@@ -8,7 +8,7 @@ info:
 
     Версия — версия контракта API (semver): минорные и патч-версии не содержат
     ломающих изменений. Не связана с тегами образа (`vX.Y.Z` в Docker Hub).
-  version: "1.1.1"
+  version: "1.2.0"
 
 paths:
   /health:
@@ -79,6 +79,63 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/SuggestResponse" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "500": { $ref: "#/components/responses/Internal" }
+
+  /v1/places:
+    get:
+      summary: "Поиск административного места по строке: страна, область, район, город, село"
+      description: |
+        Ручка для машинного разрешения места из свободного текста: понять, какая административная
+        зона упомянута в строке, без диалога с человеком. Не зависит от конкретного потребителя:
+        подходит поисковым интерфейсам, разбору пользовательского ввода, маршрутизации по регионам
+        и аналитике. Отличается от `/v1/suggest` тем, что не возвращает улицы и дома, не ищет
+        нечётко и всегда отдаёт административную зону с уровнем и цепочкой предков.
+
+        `name` — подпись зоны: `name:ru`, если он есть, иначе основное имя. Совпадение при этом
+        ищется по всем вариантам имени (`name`, `name:ru`, `name:be`), поэтому запрос на любом
+        из языков находит одну и ту же зону.
+
+        Совпадение — точное или по префиксу, без триграмм. Порядок: точное раньше префиксного,
+        затем масштаб места (страна → область → район/город → район города → село), затем
+        расстояние до `near`, затем площадь, алфавит и id.
+
+        Предки — административные зоны, накрывающие место: от страны к городу. Они нужны
+        вызывающему, чтобы строить фильтры без повторного запроса.
+      parameters:
+        - name: q
+          in: query
+          required: true
+          schema: { type: string, minLength: 2, maxLength: 128 }
+          description: |
+            Строка с названием места; нормализуется (регистр, ё→е, пунктуация).
+            Максимум 128 символов исходной строки, минимум 2 — после нормализации
+            («а!» формально длиннее двух, но после нормализации остаётся один символ — 400).
+        - name: levels
+          in: query
+          required: false
+          description: |
+            Уровни через запятую: COUNTRY, OBLAST, RAION, CITY, SETTLEMENT, CITY_DISTRICT.
+            Пусто — все административные. Неадминистративный уровень — 400.
+          schema:
+            type: string
+            example: "CITY,OBLAST"
+        - name: near
+          in: query
+          required: false
+          description: "`lat,lon` — сдвигает выдачу к контексту пользователя при одинаковых названиях"
+          schema: { type: string, example: "52.4,31.0" }
+        - name: limit
+          in: query
+          required: false
+          description: Сколько мест вернуть; больше 10 — отдаём 10
+          schema: { type: integer, minimum: 1, default: 10 }
+      responses:
+        "200":
+          description: Административные зоны, лучшие совпадения первыми
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PlacesResponse" }
         "400": { $ref: "#/components/responses/BadRequest" }
         "500": { $ref: "#/components/responses/Internal" }
 
@@ -300,6 +357,41 @@ components:
         areaM2: { type: integer, format: int64 }
         subtitle: { type: string, nullable: true }
         center: { $ref: "#/components/schemas/Center" }
+
+    PlacesResponse:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/Place" }
+
+    Place:
+      type: object
+      required: [id, name, level, kind, areaM2, center, match, parents]
+      properties:
+        id: { type: string, example: "W-3628814" }
+        name: { type: string, example: "Гомель" }
+        level: { $ref: "#/components/schemas/ZoneLevel" }
+        kind: { $ref: "#/components/schemas/ZoneKind" }
+        areaM2: { type: integer, format: int64 }
+        center: { $ref: "#/components/schemas/Center" }
+        match:
+          type: string
+          enum: [exact, prefix]
+          description: Точное совпадение имени или по префиксу
+        parents:
+          type: array
+          description: Административные зоны, накрывающие место, от страны к городу
+          items: { $ref: "#/components/schemas/PlaceParent" }
+
+    PlaceParent:
+      type: object
+      required: [id, name, level]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        level: { $ref: "#/components/schemas/ZoneLevel" }
 
     Center:
       type: object
