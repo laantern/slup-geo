@@ -135,3 +135,45 @@ func toAreaResponse(area geo.Area) areaResponse {
 		Geometry: geometry,
 	}
 }
+
+type placesResponse struct {
+	Items []placeDTO `json:"items"`
+}
+
+type placeDTO struct {
+	ID      string             `json:"id"`
+	Name    string             `json:"name"`
+	Level   geo.ZoneLevel      `json:"level"`
+	Kind    geo.ZoneKind       `json:"kind"`
+	AreaM2  int64              `json:"areaM2"`
+	Center  centerDTO          `json:"center"`
+	Match   geo.PlaceMatchKind `json:"match"`
+	Parents []placeParentDTO   `json:"parents"`
+}
+
+type placeParentDTO struct {
+	ID    string        `json:"id"`
+	Name  string        `json:"name"`
+	Level geo.ZoneLevel `json:"level"`
+}
+
+func toPlacesResponse(items []geo.Place) placesResponse {
+	out := make([]placeDTO, 0, len(items))
+	for _, item := range items {
+		parents := make([]placeParentDTO, 0, len(item.Parents))
+		for _, parent := range item.Parents {
+			parents = append(parents, placeParentDTO{ID: parent.ID, Name: parent.Name, Level: parent.Level})
+		}
+		out = append(out, placeDTO{
+			ID:      item.ID,
+			Name:    item.Name,
+			Level:   item.Level,
+			Kind:    item.Kind,
+			AreaM2:  item.AreaM2,
+			Center:  centerDTO{Lat: item.Lat, Lon: item.Lon},
+			Match:   item.Match,
+			Parents: parents,
+		})
+	}
+	return placesResponse{Items: out}
+}

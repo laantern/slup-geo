@@ -31,6 +31,9 @@ type fakeStore struct {
 	areaRow *geo.AreaRow
 	areaErr error
 
+	places    []geo.PlaceRow
+	placesErr error
+
 	healthErr error
 }
 
@@ -58,6 +61,10 @@ func (f *fakeStore) FindArea(context.Context, string, int64, bool) (*geo.AreaRow
 	return f.areaRow, f.areaErr
 }
 
+func (f *fakeStore) Places(context.Context, string, []geo.ZoneLevel, *geo.Near, int) ([]geo.PlaceRow, error) {
+	return f.places, f.placesErr
+}
+
 func (f *fakeStore) Ping(context.Context) error { return f.healthErr }
 
 func (f *fakeStore) SchemaReady(context.Context) (bool, error) {
@@ -78,6 +85,7 @@ func newTestRouterWithWeb(t *testing.T, store *fakeStore, tilesDir, webDir strin
 	return NewRouter(&Handlers{
 		Points:  geo.NewPointService(store),
 		Suggest: geo.NewSuggestService(store),
+		Places:  geo.NewPlaceService(store),
 		Areas:   geo.NewAreaService(store),
 		Health:  store,
 		Tiles: &TilesHandler{
@@ -433,5 +441,57 @@ func TestExampleDisabled(t *testing.T) {
 
 	if recorder := doRequest(t, router, http.MethodGet, "/example", nil); recorder.Code != http.StatusNotFound {
 		t.Fatalf("статус = %d, ожидался 404", recorder.Code)
+	}
+}
+
+func TestPlacesEndpoint(t *testing.T) {
+	store := &fakeStore{places: []geo.PlaceRow{{
+		ID: "W1", Name: "Гомель", Level: geo.LevelCity, Kind: geo.KindAdmin, AreaM2: 100,
+		Lat: 52.4, Lon: 31.0, MatchRank: 2,
+		Parents: []geo.PlaceParent{{ID: "W2", Name: "Гомельская область", Level: geo.LevelOblast}},
+	}}}
+	router := newTestRouter(t, store, t.TempDir())
+
+	recorder := doRequest(t, router, http.MethodGet, "/v1/places?q=%D0%B3%D0%BE%D0%BC%D0%B5%D0%BB%D1%8C", nil)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("статус = %d, тело: %s", recorder.Code, recorder.Body.String())
+	}
+
+	var response struct {
+		Items []struct {
+			ID      string `json:"id"`
+			Name    string `json:"name"`
+			Match   string `json:"match"`
+			Parents []struct {
+				Level string `json:"level"`
+			} `json:"parents"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &response); err != nil {
+		t.Fatalf("разбор ответа: %v", err)
+	}
+	if len(response.Items) != 1 || response.Items[0].Match != "exact" {
+		t.Fatalf("items = %+v", response.Items)
+	}
+	if len(response.Items[0].Parents) != 1 || response.Items[0].Parents[0].Level != "OBLAST" {
+		t.Fatalf("parents = %+v", response.Items[0].Parents)
+	}
+}
+
+func TestPlacesEndpointValidation(t *testing.T) {
+	router := newTestRouter(t, &fakeStore{}, t.TempDir())
+
+	cases := []string{
+		"/v1/places?q=%D0%B3", // короче минимума
+		"/v1/places?q=%D0%B3%D0%BE%D0%BC%D0%B5%D0%BB%D1%8C&levels=LANDUSE",
+		"/v1/places?q=%D0%B3%D0%BE%D0%BC%D0%B5%D0%BB%D1%8C&near=52.4",
+		"/v1/places?q=%D0%B3%D0%BE%D0%BC%D0%B5%D0%BB%D1%8C&near=200,31",
+		"/v1/places?q=%D0%B3%D0%BE%D0%BC%D0%B5%D0%BB%D1%8C&limit=0",
+	}
+	for _, target := range cases {
+		recorder := doRequest(t, router, http.MethodGet, target, nil)
+		if recorder.Code != http.StatusBadRequest {
+			t.Fatalf("%s: статус = %d, ожидался 400", target, recorder.Code)
+		}
 	}
 }

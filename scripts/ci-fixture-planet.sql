@@ -42,6 +42,10 @@ INSERT INTO planet_osm_polygon (osm_id, name, boundary, landuse, tags, way) VALU
 (1, 'Гомельская область', 'administrative', NULL,
  '"name:ru"=>"Гомельская область", "admin_level"=>"4"'::hstore,
  ST_GeomFromText('POLYGON((30.0 52.0, 31.5 52.0, 31.5 53.0, 30.0 53.0, 30.0 52.0))', 4326)),
+-- Город внутри области: проверяет /v1/places (точное совпадение, цепочка предков).
+(3, 'Гомель', NULL, NULL,
+ '"place"=>"city", "name:ru"=>"Гомель"'::hstore,
+ ST_GeomFromText('POLYGON((31.10 52.70, 31.30 52.70, 31.30 52.90, 31.10 52.90, 31.10 52.70))', 4326)),
 -- Дом-полигон с адресом.
 (2, NULL, NULL, NULL,
  '"addr:housenumber"=>"2", "addr:street"=>"улица Бородина"'::hstore,

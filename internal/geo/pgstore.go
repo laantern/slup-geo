@@ -2,6 +2,7 @@ package geo
 
 import (
 	"context"
+	"encoding/json"
 	"math"
 	"strconv"
 
@@ -418,3 +419,130 @@ LEFT JOIN LATERAL (
 ) s ON true
 WHERE a.osm_type = @type AND a.osm_id = @osmID
 LIMIT 1`
+
+const findPlacesSQL = `
+WITH q AS (SELECT @nameNorm::text AS s),
+matches AS (
+  SELECT n.entity_id,
+         MAX(CASE WHEN n.name_norm = q.s THEN 2 ELSE 1 END) AS match_rank
+  FROM geo.names n, q
+  WHERE n.entity_kind = 'AREA'
+    AND (n.name_norm = q.s OR n.name_norm LIKE q.s || '%')
+  GROUP BY n.entity_id
+)
+SELECT z.osm_type || z.osm_id AS id,
+       z.label,
+       z.level,
+       z.kind,
+       round(z.area_m2) AS area_m2,
+       m.match_rank,
+       ST_Y(ST_PointOnSurface(z.geom)) AS lat,
+       ST_X(ST_PointOnSurface(z.geom)) AS lon,
+       COALESCE((
+         SELECT json_agg(json_build_object('id', p.osm_type || p.osm_id, 'name', p.label, 'level', p.level)
+                         ORDER BY p.area_m2 DESC)
+         FROM geo.zones p
+         WHERE p.level = ANY(@adminLevels::text[])
+           AND p.level <> z.level
+           AND ST_Covers(p.geom, ST_PointOnSurface(z.geom))
+       ), '[]'::json) AS parents
+FROM matches m
+JOIN geo.zones z ON (z.osm_type || z.osm_id) = m.entity_id
+WHERE z.level = ANY(@levels::text[])
+-- Точное совпадение раньше префиксного, затем масштаб места: страна → область → район/город →
+-- район города → село. При равенстве — ближе к near, потом крупнее, потом алфавит и id.
+ORDER BY m.match_rank DESC,
+         CASE z.level
+           WHEN 'COUNTRY' THEN 6 WHEN 'OBLAST' THEN 5
+           WHEN 'RAION' THEN 4 WHEN 'CITY' THEN 4
+           WHEN 'CITY_DISTRICT' THEN 3
+           WHEN 'SETTLEMENT' THEN 2
+           ELSE 1
+         END DESC,
+         CASE WHEN @lat::double precision IS NULL THEN 0
+              ELSE ST_Distance(ST_PointOnSurface(z.geom)::geography,
+                               ST_SetSRID(ST_MakePoint(@lon::double precision, @lat::double precision), 4326)::geography)
+         END,
+         z.area_m2 DESC,
+         z.label,
+         z.osm_type || z.osm_id
+LIMIT @limit`
+
+// Places ищет административные зоны по точному имени или префиксу (geo.names + geo.zones).
+func (s *PGStore) Places(
+	ctx context.Context,
+	nameNorm string,
+	levels []ZoneLevel,
+	near *Near,
+	limit int,
+) ([]PlaceRow, error) {
+	args := pgx.NamedArgs{
+		"nameNorm":    nameNorm,
+		"levels":      levelStrings(levels),
+		"adminLevels": levelStrings(adminPlaceLevels),
+		"limit":       limit,
+		"lat":         (*float64)(nil),
+		"lon":         (*float64)(nil),
+	}
+	if near != nil {
+		args["lat"] = near.Lat
+		args["lon"] = near.Lon
+	}
+
+	rows, err := s.pool.Query(ctx, findPlacesSQL, args)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var places []PlaceRow
+	for rows.Next() {
+		var (
+			row        PlaceRow
+			level      string
+			kind       string
+			areaM2     float64
+			parentsRaw []byte
+		)
+		if err := rows.Scan(
+			&row.ID, &row.Name, &level, &kind, &areaM2, &row.MatchRank, &row.Lat, &row.Lon, &parentsRaw,
+		); err != nil {
+			return nil, err
+		}
+		row.Level = ZoneLevelFromOSM(level)
+		row.Kind = ZoneKindFromOSM(kind)
+		row.AreaM2 = int64(math.Round(areaM2))
+
+		if len(parentsRaw) > 0 {
+			var parents []placeParentJSON
+			if err := json.Unmarshal(parentsRaw, &parents); err != nil {
+				return nil, err
+			}
+			for _, parent := range parents {
+				row.Parents = append(row.Parents, PlaceParent{
+					ID:    parent.ID,
+					Name:  parent.Name,
+					Level: ZoneLevelFromOSM(parent.Level),
+				})
+			}
+		}
+		places = append(places, row)
+	}
+	return places, rows.Err()
+}
+
+// placeParentJSON — форма элемента массива parents в ответе SQL.
+type placeParentJSON struct {
+	ID    string `json:"id"`
+	Name  string `json:"name"`
+	Level string `json:"level"`
+}
+
+// levelStrings переводит уровни в строки для ANY(@levels::text[]).
+func levelStrings(levels []ZoneLevel) []string {
+	values := make([]string, 0, len(levels))
+	for _, level := range levels {
+		values = append(values, string(level))
+	}
+	return values
+}

@@ -170,6 +170,7 @@ func serve(cfg config.Config, log *slog.Logger) error {
 	handlers := &api.Handlers{
 		Points:  geo.NewPointService(store),
 		Suggest: geo.NewSuggestService(store),
+		Places:  geo.NewPlaceService(store),
 		Areas:   geo.NewAreaService(store),
 		Health:  store,
 		Tiles: &api.TilesHandler{

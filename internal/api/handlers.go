@@ -4,11 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/laantern/slup-geo/internal/geo"
@@ -31,6 +34,7 @@ type Meta struct {
 type Handlers struct {
 	Points  *geo.PointService
 	Suggest *geo.SuggestService
+	Places  *geo.PlaceService
 	Areas   *geo.AreaService
 	Health  HealthChecker
 	Tiles   *TilesHandler
@@ -47,6 +51,7 @@ func NewRouter(h *Handlers) http.Handler {
 	mux.HandleFunc("GET /status", h.status)
 	mux.HandleFunc("GET /v1/point", h.point)
 	mux.HandleFunc("GET /v1/suggest", h.suggest)
+	mux.HandleFunc("GET /v1/places", h.places)
 	mux.HandleFunc("GET /v1/areas/{id}", h.area)
 	mux.Handle("GET /tiles/", h.Tiles)
 	if h.ExampleEnabled {
@@ -251,4 +256,90 @@ func parseFloatQuery(r *http.Request, name string) (float64, error) {
 		return 0, errors.New("параметр не задан")
 	}
 	return strconv.ParseFloat(raw, 64)
+}
+
+func (h *Handlers) places(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query()
+	q := query.Get("q")
+
+	levels, err := parsePlaceLevels(query.Get("levels"))
+	if err != nil {
+		writeProblem(w, http.StatusBadRequest, codeValidation)
+		return
+	}
+	near, err := parseNear(query)
+	if err != nil {
+		writeProblem(w, http.StatusBadRequest, codeValidation)
+		return
+	}
+	limit, err := parsePlaceLimit(query.Get("limit"))
+	if err != nil {
+		writeProblem(w, http.StatusBadRequest, codeValidation)
+		return
+	}
+
+	items, err := h.Places.Resolve(r.Context(), q, levels, near, limit)
+	switch {
+	case errors.Is(err, geo.ErrInvalidQuery):
+		writeProblem(w, http.StatusBadRequest, codeValidation)
+	case err != nil:
+		// Запрос в лог не пишем: это может быть адрес пользователя.
+		h.Log.Error("поиск места", "error", err, "q_len", len(q))
+		writeProblem(w, http.StatusInternalServerError, codeInternal)
+	default:
+		writeJSON(w, http.StatusOK, toPlacesResponse(items), h.Log)
+	}
+}
+
+// parsePlaceLevels разбирает levels=CITY,OBLAST; пусто — все административные уровни.
+func parsePlaceLevels(raw string) ([]geo.ZoneLevel, error) {
+	if raw == "" {
+		return nil, nil
+	}
+	parts := strings.Split(raw, ",")
+	levels := make([]geo.ZoneLevel, 0, len(parts))
+	for _, part := range parts {
+		value := strings.ToUpper(strings.TrimSpace(part))
+		if value == "" {
+			return nil, fmt.Errorf("пустой уровень зоны")
+		}
+		levels = append(levels, geo.ZoneLevel(value))
+	}
+	return levels, nil
+}
+
+// parseNear разбирает near=lat,lon; пусто — ранжирование без контекста.
+func parseNear(query url.Values) (*geo.Near, error) {
+	raw := strings.TrimSpace(query.Get("near"))
+	if raw == "" {
+		return nil, nil
+	}
+	parts := strings.Split(raw, ",")
+	if len(parts) != 2 {
+		return nil, fmt.Errorf("near: ожидается lat,lon")
+	}
+	lat, err := strconv.ParseFloat(strings.TrimSpace(parts[0]), 64)
+	if err != nil {
+		return nil, err
+	}
+	lon, err := strconv.ParseFloat(strings.TrimSpace(parts[1]), 64)
+	if err != nil {
+		return nil, err
+	}
+	if lat < -90 || lat > 90 || lon < -180 || lon > 180 {
+		return nil, fmt.Errorf("near: координаты вне диапазона")
+	}
+	return &geo.Near{Lat: lat, Lon: lon}, nil
+}
+
+// parsePlaceLimit разбирает limit; пусто или вне диапазона — значение по умолчанию.
+func parsePlaceLimit(raw string) (int, error) {
+	if raw == "" {
+		return 0, nil
+	}
+	limit, err := strconv.Atoi(raw)
+	if err != nil || limit <= 0 {
+		return 0, fmt.Errorf("limit: положительное число")
+	}
+	return limit, nil
 }
