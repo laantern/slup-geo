@@ -4,6 +4,7 @@ package geo
 
 import (
 	"context"
+	"errors"
 	"os"
 	"strings"
 	"testing"
@@ -110,6 +111,72 @@ func TestPGStoreIntegration(t *testing.T) {
 	}
 	if len(streets) == 0 || streets[0].Label != "вуліца Міцкевіча" || streets[0].MatchRank != 3 {
 		t.Fatalf("поиск «Міцкевіча» = %+v, ожидалось точное совпадение с «вуліца Міцкевіча»", streets)
+	}
+
+	// Поиск места: точное совпадение города раньше префиксного совпадения области,
+	// у города в предках — область.
+	places, err := NewPlaceService(store).Resolve(ctx, "Гомель", nil, nil, 0)
+	if err != nil {
+		t.Fatalf("places: %v", err)
+	}
+	if len(places) < 2 {
+		t.Fatalf("мест = %d, ожидалось не меньше 2 (город и область)", len(places))
+	}
+	if places[0].Name != "Гомель" || places[0].Match != PlaceMatchExact {
+		t.Fatalf("первым должен быть город с точным совпадением: %+v", places[0])
+	}
+	if places[1].Name != "Гомельская область" || places[1].Match != PlaceMatchPrefix {
+		t.Fatalf("второй — область по префиксу: %+v", places[1])
+	}
+	chain := make([]string, 0, len(places[0].Parents))
+	for _, parent := range places[0].Parents {
+		chain = append(chain, string(parent.Level)+":"+parent.Name)
+	}
+	wantChain := []string{"COUNTRY:Беларусь", "OBLAST:Гомельская область"}
+	if strings.Join(chain, "|") != strings.Join(wantChain, "|") {
+		t.Fatalf("цепочка предков города = %v, ожидалась %v", chain, wantChain)
+	}
+
+	// У страны предков нет: её собственные подразделы не должны попасть в parents.
+	countries, err := NewPlaceService(store).Resolve(ctx, "Беларусь", []ZoneLevel{LevelCountry}, nil, 0)
+	if err != nil {
+		t.Fatalf("places country: %v", err)
+	}
+	if len(countries) != 1 || countries[0].Name != "Беларусь" {
+		t.Fatalf("страна не найдена: %+v", countries)
+	}
+	if len(countries[0].Parents) != 0 {
+		t.Fatalf("у страны не должно быть предков: %+v", countries[0].Parents)
+	}
+
+	// Одинаковые названия ранжируются по near: ближайшее село первым.
+	nearA, err := NewPlaceService(store).Resolve(ctx, "Сосновка", nil, &Near{Lat: 51.15, Lon: 29.15}, 0)
+	if err != nil {
+		t.Fatalf("places near A: %v", err)
+	}
+	nearB, err := NewPlaceService(store).Resolve(ctx, "Сосновка", nil, &Near{Lat: 53.75, Lon: 31.75}, 0)
+	if err != nil {
+		t.Fatalf("places near B: %v", err)
+	}
+	if len(nearA) < 2 || len(nearB) < 2 {
+		t.Fatalf("одноимённых сёл = %d и %d, ожидалось по два", len(nearA), len(nearB))
+	}
+	if nearA[0].ID == nearB[0].ID {
+		t.Fatalf("near не влияет на порядок: %s и %s", nearA[0].ID, nearB[0].ID)
+	}
+
+	// limit ограничивает выдачу.
+	limited, err := NewPlaceService(store).Resolve(ctx, "Сосновка", nil, nil, 1)
+	if err != nil {
+		t.Fatalf("places limit: %v", err)
+	}
+	if len(limited) != 1 {
+		t.Fatalf("limit=1 вернул %d мест", len(limited))
+	}
+
+	// Неадминистративный уровень отсекается, а не тихо игнорируется.
+	if _, err := NewPlaceService(store).Resolve(ctx, "Гомель", []ZoneLevel{LevelLanduse}, nil, 0); !errors.Is(err, ErrInvalidLevels) {
+		t.Fatalf("ожидали ErrInvalidLevels, получили %v", err)
 	}
 
 	// Версия схемы записана представлениями.

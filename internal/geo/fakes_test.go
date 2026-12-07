@@ -29,6 +29,13 @@ type fakeStore struct {
 	area     *AreaRow
 	areaErr  error
 	areaCall int
+
+	places       []PlaceRow
+	placesErr    error
+	placesLevels []ZoneLevel
+	placesNear   *Near
+	placesLimit  int
+	placesCalls  int
 }
 
 func (f *fakeStore) NearestHouse(context.Context, float64, float64) (*House, error) {
@@ -85,3 +92,14 @@ func (f *fakeStore) FindArea(context.Context, string, int64, bool) (*AreaRow, er
 }
 
 var errStore = errors.New("хранилище недоступно")
+
+func (f *fakeStore) Places(_ context.Context, _ string, levels []ZoneLevel, near *Near, limit int) ([]PlaceRow, error) {
+	f.placesCalls++
+	f.placesLevels = levels
+	f.placesNear = near
+	f.placesLimit = limit
+	if f.placesErr != nil {
+		return nil, f.placesErr
+	}
+	return f.places, nil
+}
