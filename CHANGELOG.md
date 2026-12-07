@@ -18,6 +18,10 @@
 
 ### Fixed
 
+- **Сборка Docker-образа с Go 1.27.4.** `go.mod` требует Go >= 1.27.4, а базовый образ в
+  Dockerfile был закреплён на digest с 1.27.2; при `GOTOOLCHAIN=local` шаг `go mod download`
+  падал и job publish не выпускал образ. Базовый `golang` обновлён до `1.27.4-bookworm`
+  с новым digest — версия Go в образе снова совпадает с требованием модуля.
 - **`UPDATE_SCHEDULE` не обновлял данные.** Планировщик работал внутри `serve` ролью `geo_reader`
   и каждый запуск падал с `permission denied for schema public`. Теперь расписание выполняет
   отдельный процесс `slup-geo schedule` с правами `update` (`geo_owner`); entrypoint запускает его
