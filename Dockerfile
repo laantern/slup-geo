@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 
 # Сборка приложения. Базовые образы закреплены по digest (обновлять вручную).
-FROM golang:1.27.4-bookworm@sha256:ce59b41415e2524ae99926fe1f37ce48ba8c194dcbd2a56a65436cdcefa2bd34 AS build
+FROM golang:1.27.5-bookworm@sha256:d545147393d9f53226bb60624f0f53a6173493c9d3eb456ec800e15b9152036e AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
@@ -54,9 +54,15 @@ FROM postgres:16-bookworm@sha256:0ea6700a3b4f0ae6ce746519073558aed4d88a79d8d0762
 # osm2pgsql — импорт OSM в PostGIS (поиск); runtime-библиотеки для tilemaker.
 # apt-пакеты намеренно не пиннятся по версиям: так образ получает security-обновления
 # при пересборке (версии и так зафиксированы релизом Debian bookworm).
+# PostgreSQL ставим явно вместе с PostGIS: базовый образ закреплён по digest и содержит
+# более старый minor (16.15), а PGDG собирает postgis против актуального minor (16.16+).
+# Зависимость postgresql-16-postgis-3 от postgresql-16 не версионирована, поэтому без
+# явного install сервера apt оставляет старый бинарник и CREATE EXTENSION postgis падает
+# с undefined symbol: heap_datum_check.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
-      postgresql-16-postgis-3 osm2pgsql ca-certificates curl tzdata \
+      postgresql-16 postgresql-client-16 postgresql-16-postgis-3 \
+      osm2pgsql ca-certificates curl tzdata \
       liblua5.3-0 libshp2 libsqlite3-0 \
       libboost-filesystem1.74.0 libboost-program-options1.74.0 \
  && rm -rf /var/lib/apt/lists/*
