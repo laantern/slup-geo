@@ -18,6 +18,10 @@
 
 ### Fixed
 
+- **Go 1.27.5 из-за уязвимостей стандартной библиотеки.** `govulncheck` находил в Go 1.27.4
+  `GO-2026-7052`, `GO-2026-7051`, `GO-2026-7049` (`net/http`) и `GO-2026-7038` (`encoding/json`);
+  исправления — в 1.27.5. `go.mod` поднят до 1.27.5, базовый образ сборки обновлён до
+  `golang:1.27.5-bookworm` по новому digest.
 - **Образ не стартовал: `CREATE EXTENSION postgis` падал с `undefined symbol: heap_datum_check`.**
   Базовый образ `postgres:16-bookworm` закреплён по digest с PostgreSQL 16.15, а PGDG ставил
   `postgresql-16-postgis-3` 3.7.x, собранный против более свежего minor (16.16): зависимость
