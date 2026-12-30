@@ -18,6 +18,12 @@
 
 ### Fixed
 
+- **Образ не стартовал: `CREATE EXTENSION postgis` падал с `undefined symbol: heap_datum_check`.**
+  Базовый образ `postgres:16-bookworm` закреплён по digest с PostgreSQL 16.15, а PGDG ставил
+  `postgresql-16-postgis-3` 3.7.x, собранный против более свежего minor (16.16): зависимость
+  `postgresql-16-postgis-3` от `postgresql-16` не версионирована, поэтому apt не обновлял
+  сервер. Теперь `postgresql-16` и `postgresql-client-16` ставятся и обновляются явно вместе
+  с PostGIS. Данные в volume сохраняются — переинициализация не требуется.
 - **Сборка Docker-образа с Go 1.27.4.** `go.mod` требует Go >= 1.27.4, а базовый образ в
   Dockerfile был закреплён на digest с 1.27.2; при `GOTOOLCHAIN=local` шаг `go mod download`
   падал и job publish не выпускал образ. Базовый `golang` обновлён до `1.27.4-bookworm`
